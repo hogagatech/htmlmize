@@ -1,0 +1,11 @@
+{
+  "site.name": "Mon site",
+  "nav.home": "Accueil",
+  "nav.about": "À propos",
+  "nav.contact": "Contact",
+  "footer.rights": "© {{year}} Mon site",
+  "home.title": "Bienvenue",
+  "home.description": "Un site créé avec htmlmize.",
+  "about.title": "À propos",
+  "about.description": "Qui nous sommes et ce que nous faisons."
+}

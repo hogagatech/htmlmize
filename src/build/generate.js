@@ -1,0 +1,283 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createContext, withContext, renderNode, handlersScript, escapeHtml } from "../runtime/runtime.js";
+import { createServerHookAdapter, withHookAdapter } from "../runtime/hooks.js";
+import Seo from "../components/Seo.js";
+import { clearCache, compileModule } from "./load.js";
+import { RUNTIME_DIR } from "./config.js";
+import { createTranslator, dictionaryScript, loadTranslations } from "../integrations/translations.js";
+
+const SOURCE_EXTENSIONS = [".jsx", ".js"];
+const posix = p => p.split(path.sep).join("/");
+
+const pageId = slug => (slug ? slug.replaceAll("/", "__") : "index");
+
+function urlFor(config, locale, slug) {
+  const prefix = locale === config.defaultLocale ? "" : `/${locale}`;
+  return slug ? `${prefix}/${slug}.html` : `${prefix}/`;
+}
+
+function importPath(fromDir, target) {
+  const relative = posix(path.relative(fromDir, target));
+  return relative.startsWith(".") ? relative : `./${relative}`;
+}
+
+/** pages/**.jsx|js -> [{ slug, file }]. "index" at the top level is the site root. */
+function discoverPages(site) {
+  const root = site.dirs.pages;
+  if (!fs.existsSync(root)) throw new Error(`Missing required pages/ directory: ${root}`);
+  const found = [];
+  (function walk(dir, prefix) {
+    const items = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of items) {
+      if (item.name.startsWith("_") || item.name.startsWith(".")) continue; // _partials are not pages
+      const full = path.join(dir, item.name);
+      if (item.isDirectory()) { walk(full, `${prefix}${item.name}/`); continue; }
+      const ext = path.extname(item.name);
+      if (!SOURCE_EXTENSIONS.includes(ext)) continue;
+      const base = item.name.slice(0, -ext.length);
+      found.push({ slug: prefix === "" && base === "index" ? "" : `${prefix}${base}`, file: full });
+    }
+  })(root, "");
+
+  const seen = new Map();
+  for (const page of found) {
+    if (seen.has(page.slug)) {
+      throw new Error(`Two files produce the same page: ${path.relative(site.root, seen.get(page.slug))} and ${path.relative(site.root, page.file)}`);
+    }
+    seen.set(page.slug, page.file);
+  }
+  if (!found.length) throw new Error("No pages found. Add pages/index.jsx (or any pages/*.jsx file).");
+  return found;
+}
+
+async function loadIslands(site) {
+  const islands = {};
+  const dir = site.dirs.islands;
+  if (!fs.existsSync(dir)) return islands;
+  for (const name of fs.readdirSync(dir).sort()) {
+    const ext = path.extname(name);
+    if (!SOURCE_EXTENSIONS.includes(ext) || name.startsWith("_")) continue;
+    const key = name.slice(0, -ext.length);
+    if (islands[key]) throw new Error(`Two islands are named "${key}" in islands/.`);
+    const file = path.join(dir, name);
+    const component = await compileModule(file, { root: site.root, cacheDir: site.dirs.cache, alias: site.config.alias });
+    if (typeof component !== "function") throw new Error(`islands/${name} must export a default component function.`);
+    islands[key] = { file, component };
+  }
+  return islands;
+}
+
+/** The small, locale-independent object a browser entry needs to rebuild t(), href()... */
+function pageConfigFor(site, page) {
+  const { config } = site;
+  return {
+    slug: page.slug,
+    defaultLocale: config.defaultLocale,
+    locales: config.locales,
+    siteName: config.siteName,
+    siteUrl: config.siteUrl,
+    defaultImage: config.seo.defaultImage || "",
+    defaultRobots: config.seo.robots || "",
+    localeUrls: Object.fromEntries(config.locales.map(locale => [
+      locale, new URL(urlFor(config, locale, page.slug), config.siteUrl).href
+    ]))
+  };
+}
+
+/** Browser entries (bundled by Vite): one for an interactive page, one for a page's islands. */
+function writeEntries(site, pages, islands) {
+  fs.rmSync(site.dirs.entries, { recursive: true, force: true });
+  const runtime = posix(RUNTIME_DIR);
+
+  for (const page of pages) {
+    const dir = path.join(site.dirs.entries, page.id);
+    const pageConfig = JSON.stringify(pageConfigFor(site, page));
+
+    if (page.interactive) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "page.js"), [
+        `import Page from ${JSON.stringify(importPath(dir, page.file))};`,
+        `import { mountInteractivePage, createClientContext } from ${JSON.stringify(`${runtime}/interactive-runtime.js`)};`,
+        `const context = createClientContext(${pageConfig});`,
+        `mountInteractivePage(Page, { locale: context.locale, t: context.t, href: context.href }, context, document.getElementById("__interactive-root"));`,
+        ""
+      ].join("\n"));
+    }
+
+    if (page.usedIslands?.size) {
+      fs.mkdirSync(dir, { recursive: true });
+      const entries = [...page.usedIslands];
+      const imports = entries.map(([name, source], i) => source === "page"
+        ? `import { ${name} as i${i} } from ${JSON.stringify(importPath(dir, page.file))};`
+        : `import i${i} from ${JSON.stringify(importPath(dir, islands[name].file))};`);
+      fs.writeFileSync(path.join(dir, "islands.js"), [
+        `import { mountIslands } from ${JSON.stringify(`${runtime}/islands.js`)};`,
+        ...imports,
+        `mountIslands({ ${entries.map(([name], i) => `${JSON.stringify(name)}: i${i}`).join(", ")} }, ${pageConfig});`,
+        ""
+      ].join("\n"));
+    }
+  }
+}
+
+/**
+ * Sync the generated output directory with the freshly rendered files. Everything
+ * is rendered in memory first, so a failed render never touches the directory.
+ * Only files whose content changed are written, which keeps dev reloads minimal.
+ */
+function syncDirectory(target, files) {
+  let written = 0;
+  const keep = new Set();
+  for (const [relative, content] of files) {
+    const destination = path.join(target, relative);
+    keep.add(path.resolve(destination));
+    if (fs.existsSync(destination) && fs.readFileSync(destination, "utf8") === content) continue;
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, content);
+    written++;
+  }
+  if (fs.existsSync(target)) {
+    (function prune(dir) {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const file = path.join(dir, entry.name);
+        if (entry.isDirectory()) { prune(file); if (!fs.readdirSync(file).length) fs.rmdirSync(file); }
+        else if (!keep.has(path.resolve(file))) fs.rmSync(file);
+      }
+    })(target);
+  }
+  return written;
+}
+
+/**
+ * Render every page for every locale into <root>/.htmlmize/pages/**.html and
+ * write the browser entries Vite will bundle. Nothing is written until every
+ * page rendered successfully.
+ */
+export async function generatePages(site) {
+  const { config, dirs, root } = site;
+  const compileOptions = { root, cacheDir: dirs.cache, alias: config.alias };
+  clearCache(dirs.cache);
+
+  const pages = [];
+  for (const entry of discoverPages(site)) {
+    const ns = await compileModule(entry.file, { ...compileOptions, namespace: true });
+    const name = path.relative(root, entry.file);
+    if (typeof ns.default !== "function") throw new Error(`${name} must export a default component function.`);
+    const translations = ns.getTranslations ?? ["common"];
+    if (!Array.isArray(translations) || translations.some(item => typeof item !== "string")) {
+      throw new Error(`${name}: getTranslations must be an array of namespace names, e.g. ["common"].`);
+    }
+    pages.push({
+      ...entry, id: pageId(entry.slug), ns, render: ns.default, translations,
+      interactive: ns.rendering === "interactive", usedIslands: new Map()
+    });
+  }
+
+  const islands = await loadIslands(site);
+  const islandComponents = Object.fromEntries(Object.entries(islands).map(([name, { component }]) => [name, component]));
+  const entryUrl = (page, file) => `/${posix(path.relative(root, dirs.entries))}/${page.id}/${file}`;
+  const favicon = config.favicon === false ? null
+    : config.favicon ?? (fs.existsSync(path.join(dirs.public, "favicon.ico")) ? "/favicon.ico" : null);
+
+  const sitemapEntries = [];
+  const outputs = []; // { relative, html }
+  const multiLocale = config.locales.length > 1;
+
+  for (const locale of config.locales) {
+    const dir = config.rtlLocales.includes(locale) ? "rtl" : "ltr";
+
+    for (const page of pages) {
+      const dictionary = loadTranslations(root, locale, page.translations, { strict: config.strictTranslations });
+      const t = createTranslator(locale, dictionary, config.strictTranslations);
+      const canonical = new URL(urlFor(config, locale, page.slug), config.siteUrl).href;
+      const localeAlternates = multiLocale
+        ? config.locales.map(code => ({ locale: code, url: new URL(urlFor(config, code, page.slug), config.siteUrl).href }))
+        : [];
+      const xDefault = multiLocale ? new URL(urlFor(config, config.defaultLocale, page.slug), config.siteUrl).href : "";
+
+      const ctx = createContext({
+        locale, dir, t, slug: page.slug,
+        interactiveSSR: page.interactive,
+        href: slug => urlFor(config, locale, slug),
+        siteName: config.siteName,
+        siteUrl: config.siteUrl,
+        defaultImage: config.seo.defaultImage,
+        defaultRobots: config.seo.robots,
+        canonical, localeAlternates, xDefault,
+        islands: islandComponents, usedIslands: new Map(), pageExports: page.ns
+      });
+
+      let body;
+      try {
+        body = await withContext(ctx, async () => {
+          const props = { locale, t, href: ctx.href };
+          const renderPage = async () => renderNode(await page.render(props));
+          const html = page.interactive
+            ? await withHookAdapter(createServerHookAdapter(), renderPage)
+            : await renderPage();
+          if (!ctx.seoHtml) {
+            console.warn(`${path.relative(root, page.file)} has no <Seo />; using the site name as its title.`);
+            Seo({ title: config.siteName });
+          }
+          return html;
+        });
+      } catch (error) {
+        throw new Error(`Rendering "${page.slug || "index"}" for locale "${locale}" failed: ${error.message}`, { cause: error });
+      }
+      for (const [name, source] of ctx.usedIslands) page.usedIslands.set(name, source);
+
+      const meta = ctx.page;
+      const indexable = meta.sitemap !== false && !meta.noindex &&
+        !String(meta.robots || "").toLowerCase().includes("noindex");
+      if (config.sitemap.enabled && indexable) {
+        sitemapEntries.push({
+          url: canonical,
+          alternates: localeAlternates,
+          xDefault,
+          lastmod: meta.lastmod || null,
+          changefreq: meta.changefreq || config.sitemap.changefreq || null,
+          priority: Number.isFinite(meta.priority) ? Math.min(1, Math.max(0, meta.priority)) : undefined
+        });
+      }
+
+      // Pages that ship browser code get their dictionary inline as window.APP_LOCALES.
+      const needsDictionary = page.interactive || ctx.usedIslands.size > 0 || ctx.scripts.length > 0 ||
+        ctx.handlers.length > 0 || page.ns.clientTranslations === true;
+
+      const head = [
+        '<meta charset="UTF-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        ctx.seoHtml,
+        ...ctx.head,
+        favicon ? `<link rel="icon" href="${escapeHtml(favicon)}" sizes="any">` : "",
+        ...config.stylesheets.map(href => `<link rel="stylesheet" href="${escapeHtml(href)}">`),
+        needsDictionary ? dictionaryScript(locale, dictionary) : ""
+      ].filter(Boolean).join("\n");
+
+      const scripts = [
+        page.interactive ? "" : handlersScript(ctx),
+        ...ctx.scripts,
+        page.interactive ? `<script type="module" src="${entryUrl(page, "page.js")}"></script>` : "",
+        ctx.usedIslands.size ? `<script type="module" src="${entryUrl(page, "islands.js")}"></script>` : ""
+      ].filter(Boolean).join("\n");
+
+      const pageBody = page.interactive
+        ? `<div id="__interactive-root" data-interactive-page="${escapeHtml(page.id)}">${body}</div>`
+        : body;
+
+      const html = `<!doctype html>\n<html lang="${locale}" dir="${dir}">\n<head>\n${head}\n</head>\n<body>\n${pageBody}\n${scripts}\n</body>\n</html>`;
+      outputs.push({
+        relative: locale === config.defaultLocale ? `${page.slug || "index"}.html` : path.join(locale, `${page.slug || "index"}.html`),
+        html
+      });
+    }
+  }
+
+  writeEntries(site, pages, islands);
+  const files = outputs.map(({ relative, html }) => [relative, html]);
+  files.push(["sitemap-manifest.json", JSON.stringify(sitemapEntries, null, 2)]);
+  const written = syncDirectory(dirs.generated, files);
+
+  return { pages: pages.length, locales: config.locales.length, sitemapUrls: sitemapEntries.length, written };
+}

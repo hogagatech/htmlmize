@@ -1,0 +1,14 @@
+{
+  "name": "my-website",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "htmlmize dev",
+    "build": "htmlmize build",
+    "build:inline": "htmlmize build --inline-css --inline-js",
+    "preview": "htmlmize preview",
+    "clean": "htmlmize clean"
+  },
+  "dependencies": {}
+}

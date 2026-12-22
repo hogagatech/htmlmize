@@ -1,0 +1,55 @@
+{
+  "name": "htmlmize",
+  "version": "1.0.0",
+  "description": "A small static-site engine: JSX pages rendered to plain HTML, optional interactive pages and islands, i18n, SEO and sitemap. Built on Vite.",
+  "keywords": [
+    "static-site",
+    "ssg",
+    "jsx",
+    "vite",
+    "i18n",
+    "seo",
+    "islands"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "bin": {
+    "htmlmize": "./src/cli/index.js"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./vite": "./src/integrations/vite.js",
+    "./runtime/*": "./src/runtime/*.js",
+    "./components/*": "./src/components/*.js",
+    "./build/*": "./src/build/*.js",
+    "./integrations/*": "./src/integrations/*.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "templates",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.0",
+    "html-minifier-terser": "^7.2.0",
+    "vite": "^8.0.0"
+  },
+  "peerDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "tailwindcss": "^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@tailwindcss/vite": {
+      "optional": true
+    },
+    "tailwindcss": {
+      "optional": true
+    }
+  }
+}
