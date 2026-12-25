@@ -205,7 +205,14 @@ export function mountInteractivePage(component, props, siteContext, container) {
 export function createClientContext(pageConfig) {
   const locale = document.documentElement.lang || pageConfig.defaultLocale;
   const dictionary = globalThis.APP_LOCALES?.[locale] || {};
+  let warned = false;
   const t = (key, variables = {}) => {
+    if (pageConfig.translations === "compile" && !warned && !(key in dictionary)) {
+      // In "compile" mode every literal t("key") was replaced at build time. A call that
+      // still reaches here has a dynamic key or an aliased function name.
+      warned = true;
+      console.warn(`htmlmize: t("${key}") was called at runtime but this page has no dictionary ("translations: compile"). Use a literal key, or set translations to "inline" for this page.`);
+    }
     let value = String(dictionary[key] ?? key);
     for (const [name, replacement] of Object.entries(variables)) {
       value = value.replaceAll(`{{${name}}}`, String(replacement));

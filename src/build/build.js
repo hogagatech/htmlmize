@@ -6,6 +6,7 @@ import { minify } from "html-minifier-terser";
 import { generatePages } from "./generate.js";
 import { writeSitemap } from "./sitemap.js";
 import { createViteConfig } from "../integrations/vite.js";
+import { dictionaryScript } from "../integrations/translations.js";
 
 export function describeError(error) {
   if (!error) return "Unknown error";
@@ -77,7 +78,11 @@ async function inlineScripts(dist, html, htmlFile) {
         if (isExternalUrl(src)) return tag;
         throw new Error(`${path.relative(dist, htmlFile)} references a missing local script: ${src}`);
       }
-      if (!/\btype=(["'])module\1/i.test(before + after)) return tag;
+      if (!/\btype=(["'])module\1/i.test(before + after)) {
+        // generated dictionary (translations: "external"): a plain classic script
+        if (!/\bdata-htmlmize-i18n\b/.test(before + after)) return tag;
+        return `<script>${fs.readFileSync(file, "utf8").replace(/<\/script/gi, "<\\/script")}</script>`;
+      }
       let js = fs.readFileSync(file, "utf8");
       if (/\bimport\s*(?:\(|[{*'"])/.test(js) || /\bfrom\s*["']/.test(js)) {
         const bundled = await esbuild({
@@ -132,15 +137,38 @@ export async function runBuild(site, options = {}) {
   const log = options.log ?? console.log;
 
   log("Generating static pages...");
-  const generated = await stage("Page generation", () => generatePages(site));
+  const generated = await stage("Page generation", () => generatePages(site, { command: "build" }));
   log(`Generated ${generated.pages} page(s) across ${generated.locales} locale(s).`);
 
   // Build into a staging folder and only replace dist/ once everything succeeded,
   // so a failed build never leaves you with a half-empty dist/.
   const out = path.join(dirs.engine, "out");
-  log("Running Vite production build...");
-  await stage("Vite production build", async () =>
-    viteBuild(await createViteConfig(site, { command: "build", outDir: out })));
+  const report = { fallbackFiles: new Set() };
+  fs.rmSync(out, { recursive: true, force: true });
+
+  if (!generated.compile) {
+    log("Running Vite production build...");
+    await stage("Vite production build", async () =>
+      viteBuild(await createViteConfig(site, { command: "build", outDir: out })));
+  } else {
+    // translations: "compile" bakes each locale's text into the browser code, so the
+    // bundle differs per locale and Vite runs once per locale.
+    for (const locale of config.locales) {
+      log(`Running Vite production build (${locale})...`);
+      const localeOut = path.join(dirs.engine, `out-${locale}`);
+      const input = Object.fromEntries(generated.localeOutputs[locale].map(relative => [
+        relative.split(path.sep).join("/").replace(/\.html$/, ""), path.join(dirs.generated, relative)
+      ]));
+      await stage(`Vite production build (${locale})`, async () => {
+        await viteBuild(await createViteConfig(site, {
+          command: "build", outDir: localeOut, input,
+          compile: { locale, dictionary: generated.compile.dictionaries[locale] ?? {}, report }
+        }));
+        fs.cpSync(localeOut, out, { recursive: true, force: true });
+        fs.rmSync(localeOut, { recursive: true, force: true });
+      });
+    }
+  }
 
   // Vite keeps each HTML input's path relative to the project root, so pages are
   // emitted to out/.htmlmize/pages/. Hoist them so dist/ mirrors the live URLs.
@@ -150,13 +178,41 @@ export async function runBuild(site, options = {}) {
       fs.cpSync(emitted, out, { recursive: true, force: true });
       fs.rmSync(path.join(out, path.relative(root, dirs.engine).split(path.sep)[0]), { recursive: true, force: true });
     }
+    // translations: "external" dictionaries (/<locale>/t-<page>.js)
+    if (fs.existsSync(dirs.i18n)) fs.cpSync(dirs.i18n, out, { recursive: true, force: true });
   });
+
+  // "compile" pages that still call t() with a dynamic key keep a runtime dictionary.
+  if (generated.compile) {
+    const fallbackIds = new Set();
+    for (const page of generated.compile.pages) {
+      if (!report.fallbackFiles.has(page.relative.split(path.sep).join("/"))) continue;
+      fallbackIds.add(page.pageId);
+      const file = path.join(out, page.relative);
+      const html = fs.readFileSync(file, "utf8");
+      if (!html.includes("</head>")) throw new Error(`${page.relative} has no </head> to add the dictionary to.`);
+      fs.writeFileSync(file, html.replace("</head>", () => `${dictionaryScript(page.locale, page.dictionary)}\n</head>`));
+    }
+    for (const id of fallbackIds) {
+      log(`  note: page "${id}" calls t() with a dynamic key, so it keeps an inline dictionary instead of compiled text.`);
+    }
+  }
 
   const htmlFiles = collectHtmlFiles(out);
   log(`Post-processing ${htmlFiles.length} HTML page(s)...`);
   for (const file of htmlFiles) {
     await stage(`Post-processing ${path.relative(out, file)}`, () =>
       processHtml(out, file, { inlineCss, inlineJs, minifyHtml }));
+  }
+
+  if (inlineJs && fs.existsSync(dirs.i18n)) {
+    // translations: "external" files were inlined into the pages, so they are not needed in dist/.
+    for (const locale of fs.readdirSync(dirs.i18n)) {
+      const folder = path.join(out, locale);
+      for (const name of fs.existsSync(folder) ? fs.readdirSync(folder) : []) {
+        if (/^t-.+\.js$/.test(name)) fs.rmSync(path.join(folder, name));
+      }
+    }
   }
 
   const sitemap = await stage("Sitemap generation", () =>

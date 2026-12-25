@@ -10,7 +10,6 @@ export { default as Seo } from "./components/Seo.js";
 export { default as Head } from "./components/Head.js";
 export { default as Script } from "./components/Script.js";
 export { default as Island } from "./components/Island.js";
-export { fileSizeToMb, formatDate, truncate } from "./components/helpers.js";
 
 /** Identity helper that gives site.config.js editor autocomplete. */
 export function defineConfig(config) {

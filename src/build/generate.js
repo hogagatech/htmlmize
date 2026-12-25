@@ -5,7 +5,7 @@ import { createServerHookAdapter, withHookAdapter } from "../runtime/hooks.js";
 import Seo from "../components/Seo.js";
 import { clearCache, compileModule } from "./load.js";
 import { RUNTIME_DIR } from "./config.js";
-import { createTranslator, dictionaryScript, loadTranslations } from "../integrations/translations.js";
+import { assertTranslationMode, createTranslator, dictionaryScript, externalDictionary, loadTranslations } from "../integrations/translations.js";
 
 const SOURCE_EXTENSIONS = [".jsx", ".js"];
 const posix = p => p.split(path.sep).join("/");
@@ -75,6 +75,7 @@ function pageConfigFor(site, page) {
     slug: page.slug,
     defaultLocale: config.defaultLocale,
     locales: config.locales,
+    translations: page.clientMode,
     siteName: config.siteName,
     siteUrl: config.siteUrl,
     defaultImage: config.seo.defaultImage || "",
@@ -127,7 +128,7 @@ function writeEntries(site, pages, islands) {
  * Only files whose content changed are written, which keeps dev reloads minimal.
  */
 function syncDirectory(target, files) {
-  let written = 0;
+  const writtenFiles = [];
   const keep = new Set();
   for (const [relative, content] of files) {
     const destination = path.join(target, relative);
@@ -135,7 +136,7 @@ function syncDirectory(target, files) {
     if (fs.existsSync(destination) && fs.readFileSync(destination, "utf8") === content) continue;
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.writeFileSync(destination, content);
-    written++;
+    writtenFiles.push(destination);
   }
   if (fs.existsSync(target)) {
     (function prune(dir) {
@@ -146,7 +147,7 @@ function syncDirectory(target, files) {
       }
     })(target);
   }
-  return written;
+  return writtenFiles;
 }
 
 /**
@@ -154,7 +155,7 @@ function syncDirectory(target, files) {
  * write the browser entries Vite will bundle. Nothing is written until every
  * page rendered successfully.
  */
-export async function generatePages(site) {
+export async function generatePages(site, { command = "build" } = {}) {
   const { config, dirs, root } = site;
   const compileOptions = { root, cacheDir: dirs.cache, alias: config.alias };
   clearCache(dirs.cache);
@@ -168,8 +169,12 @@ export async function generatePages(site) {
     if (!Array.isArray(translations) || translations.some(item => typeof item !== "string")) {
       throw new Error(`${name}: getTranslations must be an array of namespace names, e.g. ["common"].`);
     }
+    const mode = assertTranslationMode(ns.translations ?? config.translations, name);
     pages.push({
-      ...entry, id: pageId(entry.slug), ns, render: ns.default, translations,
+      ...entry, id: pageId(entry.slug), ns, render: ns.default, translations, mode,
+      // "compile" replaces t("key") while bundling, which only happens in `build`.
+      // The dev server shares one module across locales, so it uses the inline dictionary.
+      clientMode: mode === "compile" && command === "serve" ? "inline" : mode,
       interactive: ns.rendering === "interactive", usedIslands: new Map()
     });
   }
@@ -182,6 +187,9 @@ export async function generatePages(site) {
 
   const sitemapEntries = [];
   const outputs = []; // { relative, html }
+  const i18nFiles = []; // [relative, content] for translations: "external"
+  const compilePages = []; // pages whose browser code is compiled per locale
+  const clientDictionaries = {}; // locale -> every key the browser code might use
   const multiLocale = config.locales.length > 1;
 
   for (const locale of config.locales) {
@@ -241,9 +249,22 @@ export async function generatePages(site) {
         });
       }
 
-      // Pages that ship browser code get their dictionary inline as window.APP_LOCALES.
-      const needsDictionary = page.interactive || ctx.usedIslands.size > 0 || ctx.scripts.length > 0 ||
-        ctx.handlers.length > 0 || page.ns.clientTranslations === true;
+      // Only code that runs t() in the browser needs the dictionary: interactive pages and
+      // islands re-render there. (Extracted handlers and <Script> are self-contained; a page whose
+      // own script reads window.APP_LOCALES opts in with `export const clientTranslations = true`.)
+      const needsClientT = page.interactive || ctx.usedIslands.size > 0 || page.ns.clientTranslations === true;
+      let dictionaryHtml = "";
+      if (needsClientT) {
+        Object.assign(clientDictionaries[locale] ??= {}, dictionary);
+        const hasKeys = Object.keys(dictionary).length > 0;
+        if (page.clientMode === "inline" && hasKeys) {
+          dictionaryHtml = dictionaryScript(locale, dictionary);
+        } else if (page.clientMode === "external" && hasKeys) {
+          const external = externalDictionary(locale, page.id, dictionary);
+          i18nFiles.push([external.file, external.content]);
+          dictionaryHtml = external.tag;
+        }
+      }
 
       const head = [
         '<meta charset="UTF-8">',
@@ -252,7 +273,7 @@ export async function generatePages(site) {
         ...ctx.head,
         favicon ? `<link rel="icon" href="${escapeHtml(favicon)}" sizes="any">` : "",
         ...config.stylesheets.map(href => `<link rel="stylesheet" href="${escapeHtml(href)}">`),
-        needsDictionary ? dictionaryScript(locale, dictionary) : ""
+        dictionaryHtml
       ].filter(Boolean).join("\n");
 
       const scripts = [
@@ -267,17 +288,23 @@ export async function generatePages(site) {
         : body;
 
       const html = `<!doctype html>\n<html lang="${locale}" dir="${dir}">\n<head>\n${head}\n</head>\n<body>\n${pageBody}\n${scripts}\n</body>\n</html>`;
-      outputs.push({
-        relative: locale === config.defaultLocale ? `${page.slug || "index"}.html` : path.join(locale, `${page.slug || "index"}.html`),
-        html
-      });
+      const relative = locale === config.defaultLocale ? `${page.slug || "index"}.html` : path.join(locale, `${page.slug || "index"}.html`);
+      outputs.push({ relative, html, locale });
+      if (needsClientT && page.clientMode === "compile") compilePages.push({ locale, pageId: page.id, relative, dictionary });
     }
   }
 
   writeEntries(site, pages, islands);
   const files = outputs.map(({ relative, html }) => [relative, html]);
   files.push(["sitemap-manifest.json", JSON.stringify(sitemapEntries, null, 2)]);
-  const written = syncDirectory(dirs.generated, files);
+  const writtenFiles = syncDirectory(dirs.generated, files);
+  syncDirectory(dirs.i18n, i18nFiles);
 
-  return { pages: pages.length, locales: config.locales.length, sitemapUrls: sitemapEntries.length, written };
+  return {
+    pages: pages.length, locales: config.locales.length, sitemapUrls: sitemapEntries.length,
+    written: writtenFiles.length,
+    files: writtenFiles.filter(file => file.endsWith(".html")),
+    localeOutputs: Object.fromEntries(config.locales.map(code => [code, outputs.filter(item => item.locale === code).map(item => item.relative)])),
+    compile: compilePages.length ? { pages: compilePages, dictionaries: clientDictionaries } : null
+  };
 }

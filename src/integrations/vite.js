@@ -7,6 +7,7 @@ import { ENGINE_ROOT, RUNTIME_DIR } from "../build/config.js";
 import { generatePages } from "../build/generate.js";
 import { createSitemap } from "../build/sitemap.js";
 import { JSX_FACTORY, JSX_FRAGMENT } from "../build/load.js";
+import { compileTranslationsPlugin } from "./compile-translations.js";
 
 const posix = p => p.split(path.sep).join("/");
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -89,16 +90,61 @@ async function tailwindPlugins(site) {
   return [plugin()];
 }
 
-const IGNORED_TOP_LEVEL = new Set([".htmlmize", "dist", "node_modules", "public", "css", ".git"]);
+const IGNORED_TOP_LEVEL = new Set([".htmlmize", "dist", "node_modules", ".git"]);
+const ASSET_OR_CSS_EXT = /\.(css|scss|sass|less|styl|pcss|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav)$/i;
+const PAGE_AFFECTING_EXT = /\.(jsx?|mjs|json)$/i;
+
+function getProjectRelative(site, file) {
+  const relative = path.relative(site.root, file);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+  return relative;
+}
+
+function isCssOrAsset(site, file) {
+  const relative = getProjectRelative(site, file);
+  if (!relative) return false;
+  const top = relative.split(path.sep)[0];
+  if (top === ".htmlmize" || top === "dist" || top === "node_modules" || top === ".git") return false;
+  if (top === "public" || top === "css") return true;
+  return ASSET_OR_CSS_EXT.test(file);
+}
 
 /** True when a changed file could alter the generated pages (checked relative to the project root). */
 function affectsPages(site, file) {
-  const relative = path.relative(site.root, file);
-  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return false;
-  if (IGNORED_TOP_LEVEL.has(relative.split(path.sep)[0])) return false;
+  const relative = getProjectRelative(site, file);
+  if (!relative) return false;
+  const top = relative.split(path.sep)[0];
+  if (IGNORED_TOP_LEVEL.has(top)) return false;
+  if (isCssOrAsset(site, file)) return false;
   const base = path.basename(file);
   if (base === "package.json" || base === "package-lock.json") return false;
-  return /\.(jsx?|mjs|json)$/.test(base);
+  return PAGE_AFFECTING_EXT.test(base);
+}
+
+function toRoutePath(site, filePath) {
+  if (!filePath) return null;
+  const rel = posix(path.relative(site.dirs.generated, filePath));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  if (rel === "index.html") return "/";
+  if (rel.endsWith("/index.html")) return `/${rel.slice(0, -"/index.html".length)}/`;
+  if (rel.endsWith(".html")) return `/${rel.slice(0, -".html".length)}`;
+  return null;
+}
+
+function sendFullReload(server, site, changedFiles) {
+  const routes = Array.from(
+    new Set(
+      (changedFiles ?? [])
+        .map(file => toRoutePath(site, file))
+        .filter(Boolean)
+    )
+  );
+
+  if (routes.length === 1) {
+    server.ws.send({ type: "full-reload", path: routes[0] });
+  } else {
+    server.ws.send({ type: "full-reload", path: "*" });
+  }
 }
 
 function devPlugin(site) {
@@ -108,31 +154,65 @@ function devPlugin(site) {
     configureServer(server) {
       let timer = null;
       let running = false;
-      let again = false;
+      let pendingBuild = false;
+      let pendingConfigReload = false;
 
-      const regenerate = async changed => {
-        if (running) { again = true; return; }
+      const regenerate = async () => {
+        if (running) {
+          pendingBuild = true;
+          return;
+        }
         running = true;
+        const shouldReloadConfig = pendingConfigReload;
+        pendingConfigReload = false;
+
         try {
-          if (changed && /site\.config\.m?js$/.test(changed)) await site.reload();
-          // Only pages whose HTML actually changed are rewritten, so Vite reloads
-          // just those (and only if you're viewing one). CSS is hot-swapped by Vite.
-          const { written } = await generatePages(site);
-          if (written) server.config.logger.info(`htmlmize: ${written} page(s) updated`);
+          if (shouldReloadConfig) await site.reload();
+          const result = await generatePages(site, { command: "serve" });
+          const written = typeof result === "number" ? result : (result?.written ?? 0);
+          const changedFiles = Array.isArray(result?.files)
+            ? result.files
+            : Array.isArray(result?.writtenFiles)
+              ? result.writtenFiles
+              : [];
+
+          if (written > 0) {
+            server.config.logger.info(`htmlmize: ${written} page(s) updated`);
+            sendFullReload(server, site, changedFiles);
+          }
         } catch (error) {
           // Keep serving the last good output; the error is shown in the terminal.
           server.config.logger.error(`htmlmize: ${error.message}`);
         } finally {
           running = false;
-          if (again) { again = false; regenerate(); }
+          if (pendingBuild || pendingConfigReload) {
+            pendingBuild = false;
+            queueMicrotask(() => {
+              void regenerate();
+            });
+          }
         }
       };
 
-      const onFile = file => {
-        if (!affectsPages(site, file)) return;
+      const scheduleRegenerate = (file, delay = 80) => {
+        if (file && /site\.config\.m?js$/.test(file)) {
+          pendingConfigReload = true;
+        }
         clearTimeout(timer);
-        timer = setTimeout(() => regenerate(file), 80);
+        timer = setTimeout(() => {
+          void regenerate();
+        }, delay);
       };
+
+      const onFile = file => {
+        if (isCssOrAsset(site, file)) {
+          // Let Vite handle CSS HMR and public/asset updates without rebuilding HTML or forcing a reload.
+          return;
+        }
+        if (!affectsPages(site, file)) return;
+        scheduleRegenerate(file, 80);
+      };
+
       server.watcher.on("change", onFile);
       server.watcher.on("add", onFile);
       server.watcher.on("unlink", onFile);
@@ -143,7 +223,7 @@ function devPlugin(site) {
           const pathname = decodeURIComponent((req.url || "/").split("?")[0]);
 
           const sitemap = site.config.sitemap;
-          if (sitemap.enabled && pathname === `/${sitemap.path}`) {
+          if (sitemap?.enabled && pathname === `/${sitemap.path}`) {
             const manifest = path.join(site.dirs.generated, "sitemap-manifest.json");
             if (!fs.existsSync(manifest)) return next();
             res.setHeader("Content-Type", "application/xml");
@@ -151,12 +231,24 @@ function devPlugin(site) {
             return;
           }
 
+          // translations: "external" -> /<locale>/t-<page>.js (generated, not a project file)
+          if (/^\/[^/]+\/t-[^/]+\.js$/.test(pathname)) {
+            const file = path.resolve(site.dirs.i18n, pathname.slice(1));
+            if (file.startsWith(path.resolve(site.dirs.i18n) + path.sep) && fs.existsSync(file)) {
+              res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+              res.setHeader("Cache-Control", "no-cache");
+              res.end(fs.readFileSync(file));
+              return;
+            }
+          }
+
           if (pathname.includes("\0") || (path.extname(pathname) && !pathname.endsWith(".html"))) return next();
           const clean = pathname.replace(/\/+$/, "").replace(/^\/+/, "").replace(/\.html$/, "");
           const candidates = [clean ? `${clean}.html` : "index.html", path.join(clean, "index.html")];
+          const generatedRoot = path.resolve(site.dirs.generated);
           for (const candidate of candidates) {
-            const file = path.resolve(site.dirs.generated, candidate);
-            if (!file.startsWith(site.dirs.generated + path.sep)) continue;
+            const file = path.resolve(generatedRoot, candidate);
+            if (!file.startsWith(generatedRoot + path.sep)) continue;
             if (fs.existsSync(file) && fs.statSync(file).isFile()) {
               const html = await server.transformIndexHtml(req.url, fs.readFileSync(file, "utf8"));
               res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -174,13 +266,18 @@ function devPlugin(site) {
 }
 
 /** The complete Vite config for a project. Used by dev, build and preview. */
-export async function createViteConfig(site, { command = "build", outDir = site.dirs.dist } = {}) {
+export async function createViteConfig(site, { command = "build", outDir = site.dirs.dist, compile = null, input = null } = {}) {
   const base = {
     root: site.root,
     logLevel: command === "build" ? "warn" : "info",
     appType: "mpa",
     publicDir: site.dirs.public,
-    plugins: [jsxPlugin(site), devPlugin(site), ...(await tailwindPlugins(site))],
+    plugins: [
+      jsxPlugin(site),
+      ...(compile ? [compileTranslationsPlugin(site, compile)] : []),
+      devPlugin(site),
+      ...(await tailwindPlugins(site))
+    ],
     resolve: { alias: aliasEntries(site) },
     optimizeDeps: { exclude: ["htmlmize"] },
     server: { fs: { allow: [site.root, ENGINE_ROOT] } },
@@ -188,14 +285,14 @@ export async function createViteConfig(site, { command = "build", outDir = site.
       outDir,
       emptyOutDir: true,
       minify: "esbuild",
-      rollupOptions: { input: command === "build" ? htmlFiles(site) : undefined }
+      rollupOptions: { input: command === "build" ? (input ?? htmlFiles(site)) : undefined }
     }
   };
   return mergeConfig(base, site.config.vite ?? {});
 }
 
 export async function createDevServer(site, options = {}) {
-  await generatePages(site);
+  await generatePages(site, { command: "serve" });
   const config = await createViteConfig(site, { command: "serve" });
   const server = await createServer(mergeConfig(config, {
     configFile: false,

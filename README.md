@@ -48,7 +48,7 @@ import Navbar from "@/components/Navbar.jsx"; // alias, set by `alias` in site.c
 
 ## site.config.js
 
-`siteName`, `siteUrl`, `defaultLocale`, `locales`, `rtlLocales`, `stylesheets`, `alias` (default `{"@": "."}`), `sitemap {enabled, path}`, `seo {defaultImage, robots}`, `build {minifyHtml, inlineCss, inlineJs}`, `strictTranslations`, `styleEngine` (`"css"` or `"tailwind"`, needs `tailwindcss @tailwindcss/vite`), `vite` (merged into the Vite config).
+`siteName`, `siteUrl`, `defaultLocale`, `locales`, `rtlLocales`, `stylesheets`, `alias` (default `{"@": "."}`), `sitemap {enabled, path}`, `seo {defaultImage, robots}`, `build {minifyHtml, inlineCss, inlineJs}`, `strictTranslations`, `translations` (see below), `styleEngine` (`"css"` or `"tailwind"`, needs `tailwindcss @tailwindcss/vite`), `vite` (merged into the Vite config).
 
 ## Pages
 
@@ -68,8 +68,22 @@ Props: `t(key, {name})` (`{{name}}` placeholders, flat keys), `href(slug)` (loca
 
 ## Components API (`import ... from "htmlmize"`)
 
-`Seo`, `Head`, `Script`, `Island`, `useSite`, hooks, `h`, `Fragment`, `raw`, `escapeHtml`, `fileSizeToMb`, `formatDate`, `truncate`, `defineConfig`.
+`Seo`, `Head`, `Script`, `Island`, `useSite`, hooks, `h`, `Fragment`, `raw`, `escapeHtml`,  `defineConfig`.
 
 ## Translations
 
-Pages that ship browser code get their dictionary inlined as `window.APP_LOCALES[locale]`; pure static pages ship none.
+Pages call `t("key")`; the text comes from `locales/<lang>/<namespace>.json` (flat keys, `{{name}}` placeholders). In the generated HTML `t()` is already resolved. Only **interactive pages and islands** call `t()` again in the browser (when state changes), so only they need the text there. Choose how it gets there with `translations` in `site.config.js`, or per page with `export const translations = "..."`:
+
+| Mode | What ships | Good for |
+|---|---|---|
+| `"inline"` (default) | `<script>window.APP_LOCALES[locale]=...</script>` in the page | small dictionaries, no extra request |
+| `"external"` | `<script src="/fr/t-<page>.js?v=hash">`, one file per page and locale, cached by the browser | large dictionaries |
+| `"compile"` | nothing: every literal `t("key")` is replaced with that locale's text while bundling | smallest pages; works with plain English keys and no `locales/` folder |
+| `"none"` | nothing | pages that never call `t()` in the browser |
+
+Notes
+- Nothing is emitted when the page has no client code, or when its dictionary is empty.
+- Which namespaces a page uses: `export const getTranslations = ["common", "contact"]` (default `["common"]`).
+- `"compile"` builds the browser code once per locale. Calls it can't replace, such as `t("tool." + id)`, make that page fall back to the inline dictionary (the build prints a note). Keys must be unique across namespaces. `htmlmize dev` always uses the inline dictionary.
+- `--inline-js` also inlines the `"external"` files into the pages.
+- A static page whose own `<Script>` reads `window.APP_LOCALES` opts in with `export const clientTranslations = true`.

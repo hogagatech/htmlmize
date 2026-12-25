@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createHash } from "node:crypto";
 
 const SAFE_NAMESPACE = /^[\w.-]+$/;
 
@@ -53,4 +54,25 @@ export function dictionaryScript(locale, dictionary) {
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
   return `<script>window.APP_LOCALES=window.APP_LOCALES||{};window.APP_LOCALES[${JSON.stringify(locale)}]=${json};</script>`;
+}
+
+export const TRANSLATION_MODES = ["inline", "external", "compile", "none"];
+
+export function assertTranslationMode(value, where) {
+  if (!TRANSLATION_MODES.includes(value)) {
+    throw new Error(`${where}: translations must be one of ${TRANSLATION_MODES.map(m => `"${m}"`).join(", ")} (got ${JSON.stringify(value)}).`);
+  }
+  return value;
+}
+
+/**
+ * "external" mode: one classic script per page and locale, named after the page
+ * (/en/t-tools.js). The ?v= hash changes whenever the text changes, so browsers
+ * never keep a stale copy.
+ */
+export function externalDictionary(locale, pageId, dictionary) {
+  const content = dictionaryScript(locale, dictionary).replace(/^<script>|<\/script>$/g, "");
+  const version = createHash("sha1").update(content).digest("hex").slice(0, 8);
+  const file = `${locale}/t-${pageId}.js`;
+  return { file, content, tag: `<script vite-ignore data-htmlmize-i18n src="/${file}?v=${version}"></script>` };
 }

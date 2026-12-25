@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileModule } from "./load.js";
+import { assertTranslationMode } from "../integrations/translations.js";
 
 export const ENGINE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const RUNTIME_DIR = path.join(ENGINE_ROOT, "src", "runtime");
@@ -49,6 +50,7 @@ export function normalizeConfig(input = {}) {
     seo: { defaultImage: "", robots: DEFAULT_ROBOTS, ...(input.seo ?? {}) },
     build: { minifyHtml: true, inlineCss: false, inlineJs: false, ...(input.build ?? {}) },
     strictTranslations: input.strictTranslations === true,
+    translations: assertTranslationMode(input.translations ?? "inline", "site.config.js"),
     vite: input.vite ?? {}
   };
 }
@@ -70,6 +72,7 @@ export async function createSite(root = process.cwd()) {
       engine: engineDir,
       generated: path.join(engineDir, "pages"),
       entries: path.join(engineDir, "entries"),
+      i18n: path.join(engineDir, "i18n"),
       cache: path.join(engineDir, "cache")
     },
     configFile: null,
