@@ -92,6 +92,8 @@ Pages call `t("key")`; the text comes from `locales/<lang>/<namespace>.json` (fl
 Notes
 - Nothing is emitted when the page has no client code, or when its dictionary is empty.
 - Which namespaces a page uses: `export const getTranslations = ["common", "contact"]` (default `["common"]`).
-- `"compile"` builds the browser code once per locale. Calls it can't replace, such as `t("tool." + id)`, make that page fall back to the inline dictionary (the build prints a note). Keys must be unique across namespaces. `htmlmize dev` always uses the inline dictionary.
+- `"compile"` builds the browser code once per locale. `t("key")` becomes the text. A computed key such as `t(item.key)`, `t(error)` or `t("nav." + tab)` is resolved from the strings found in your source: the pages that use the module and every project file they import, including `.json` (so keys defined in a page and passed to a component as props are found) and a small lookup table is baked into that module; the build lists what it found. A prefix like `"nav." +` matches every key starting with `nav.`. Keys must be unique across namespaces. `htmlmize dev` always uses the inline dictionary.
+  - A key that only arrives at runtime (fetched data, props from outside the project's files) can't be found; the browser logs a warning and shows the raw key. Use `translations: "inline"` for that page.
+  - If nothing in the source can give a candidate key, the page falls back to the inline dictionary and the build says so.
 - `--inline-js` also inlines the `"external"` files into the pages.
 - A static page whose own `<Script>` reads `window.APP_LOCALES` opts in with `export const clientTranslations = true`.

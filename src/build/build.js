@@ -145,7 +145,7 @@ export async function runBuild(site, options = {}) {
   // Build into a staging folder and only replace dist/ once everything succeeded,
   // so a failed build never leaves you with a half-empty dist/.
   const out = path.join(dirs.engine, "out");
-  const report = { fallbackFiles: new Map() };
+  const report = { fallbackFiles: new Map(), computed: [] };
   fs.rmSync(out, { recursive: true, force: true });
 
   if (!generated.compile) {
@@ -172,6 +172,16 @@ export async function runBuild(site, options = {}) {
     }
   }
 
+  if (generated.compile && report.computed.length) {
+    const unique = new Map();
+    for (const call of report.computed) unique.set(`${call.file}:${call.line}:${call.snippet}`, call);
+    log("  note: t() with a computed key was compiled using the keys found in your source:");
+    for (const call of unique.values()) {
+      const shown = call.keys.slice(0, 4).join(", ") + (call.keys.length > 4 ? ", ..." : "");
+      log(`        ${call.file}${call.line ? `:${call.line}` : ""}  ${call.snippet}  ->  ${call.keys.length} key(s): ${shown}`);
+    }
+  }
+
   // Vite keeps each HTML input's path relative to the project root, so pages are
   // emitted to out/.htmlmize/pages/. Hoist them so dist/ mirrors the live URLs.
   await stage("Flattening generated HTML output", async () => {
@@ -189,6 +199,7 @@ export async function runBuild(site, options = {}) {
     const fallbackNotes = new Map(); // page id -> [call descriptions]
     for (const page of generated.compile.pages) {
       if (!report.fallbackFiles.has(page.relative.split(path.sep).join("/"))) continue;
+      if (!Object.keys(page.dictionary).length) continue; // nothing to translate
       const calls = fallbackNotes.get(page.pageId) ?? [];
       for (const call of report.fallbackFiles.get(page.relative.split(path.sep).join("/"))) {
         const where = `${call.file}${call.line ? `:${call.line}` : ""}  ${call.snippet}`;
