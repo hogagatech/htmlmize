@@ -13,6 +13,11 @@ const LOCALE_CODE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*$/;
 
 export const DEFAULT_ROBOTS = "index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1";
 
+function assertBoolean(value, name) {
+  if (typeof value !== "boolean") throw new Error(`site.config.js: ${name} must be true or false (got ${JSON.stringify(value)}).`);
+  return value;
+}
+
 /** Fill in defaults and validate the values the engine relies on. */
 export function normalizeConfig(input = {}) {
   const defaultLocale = input.defaultLocale ?? "en";
@@ -35,6 +40,10 @@ export function normalizeConfig(input = {}) {
     throw new Error(`siteUrl must be an absolute URL such as "https://example.com" (got "${siteUrl}").`);
   }
 
+  if (input.trimSafelist !== undefined && !Array.isArray(input.trimSafelist)) {
+    throw new Error('site.config.js: trimSafelist must be an array of class/id names, "prefix-*" patterns or RegExp objects.');
+  }
+
   const styleEngine = input.styleEngine ?? "css";
   return {
     siteName: "Website",
@@ -50,6 +59,9 @@ export function normalizeConfig(input = {}) {
     seo: { defaultImage: "", robots: DEFAULT_ROBOTS, ...(input.seo ?? {}) },
     build: { minifyHtml: true, inlineCss: false, inlineJs: false, ...(input.build ?? {}) },
     strictTranslations: input.strictTranslations === true,
+    trimCss: assertBoolean(input.trimCss ?? false, "trimCss"),
+    trimJs: assertBoolean(input.trimJs ?? false, "trimJs"),
+    trimSafelist: input.trimSafelist ?? [],
     translations: assertTranslationMode(input.translations ?? "inline", "site.config.js"),
     vite: input.vite ?? {}
   };

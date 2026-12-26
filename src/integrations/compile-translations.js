@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { parseSync } from "vite";
 
@@ -41,7 +42,7 @@ const isTranslatorCall = node =>
 export function compileTranslationsPlugin(site, { locale, dictionary, report }) {
   const projectRoot = normalizeId(site.root) + "/";
   const strict = site.config.strictTranslations;
-  const flagged = new Set();
+  const flagged = new Map(); // module id -> [{ file, snippet, line }]
 
   return {
     name: "htmlmize:compile-translations",
@@ -59,13 +60,13 @@ export function compileTranslationsPlugin(site, { locale, dictionary, report }) 
       const ast = parsed.program;
 
       const edits = []; // { start, end, text }
-      let unresolved = false;
+      const problems = [];
       walk(ast, node => {
         if (!isTranslatorCall(node)) return;
         const [first, second, ...extra] = node.arguments;
         const key = literalKey(first);
         if (key === null || extra.length || node.arguments.some(arg => arg.type === "SpreadElement")) {
-          unresolved = true;
+          problems.push(describeCall(site.root, file, code, node));
           return;
         }
         if (!(key in dictionary) && strict) {
@@ -88,7 +89,7 @@ export function compileTranslationsPlugin(site, { locale, dictionary, report }) 
         }
       });
 
-      if (unresolved) flagged.add(normalized);
+      if (problems.length) flagged.set(normalized, problems);
       if (!edits.length) return null;
 
       edits.sort((a, b) => b.start - a.start);
@@ -97,30 +98,58 @@ export function compileTranslationsPlugin(site, { locale, dictionary, report }) 
       return { code: output, map: null };
     },
 
-    // Work out which entry bundles (one per page / islands file) contain a flagged module.
+    // Work out which pages contain a flagged module by following the real import graph
+    // from each page's HTML entry (chunk membership is too coarse: shared chunks mix pages).
     generateBundle(_options, bundle) {
       const chunks = Object.values(bundle).filter(item => item.type === "chunk");
       const byFile = new Map(chunks.map(chunk => [chunk.fileName, chunk]));
+
       for (const entry of chunks.filter(chunk => chunk.isEntry)) {
-        // Each page's HTML is a Rollup entry; its chunk (plus shared chunks) is that page's browser code.
         const facade = entry.facadeModuleId || "";
         const relative = path.relative(site.dirs.generated, facade).split(path.sep).join("/");
         if (!facade.endsWith(".html") || relative.startsWith("..")) continue;
-        const seen = new Set();
-        const stack = [entry];
-        while (stack.length) {
-          const chunk = stack.pop();
-          if (seen.has(chunk.fileName)) continue;
-          seen.add(chunk.fileName);
-          for (const moduleId of Object.keys(chunk.modules ?? {})) {
-            if (flagged.has(normalizeId(moduleId))) report.fallbackFiles.add(relative);
+
+        const reachable = new Set();
+        const info = this.getModuleInfo?.(facade);
+        if (info) {
+          const stack = [facade];
+          while (stack.length) {
+            const id = stack.pop();
+            if (reachable.has(id)) continue;
+            reachable.add(id);
+            const moduleInfo = this.getModuleInfo(id);
+            stack.push(...(moduleInfo?.importedIds ?? []), ...(moduleInfo?.dynamicallyImportedIds ?? []));
           }
-          for (const imported of chunk.imports ?? []) {
-            const next = byFile.get(imported);
-            if (next) stack.push(next);
+        } else {
+          // Fallback: every module of the entry chunk and the chunks it imports.
+          const seen = new Set();
+          const stack = [entry];
+          while (stack.length) {
+            const chunk = stack.pop();
+            if (seen.has(chunk.fileName)) continue;
+            seen.add(chunk.fileName);
+            Object.keys(chunk.modules ?? {}).forEach(id => reachable.add(id));
+            for (const imported of chunk.imports ?? []) if (byFile.has(imported)) stack.push(byFile.get(imported));
           }
         }
+
+        const found = [];
+        for (const id of reachable) found.push(...(flagged.get(normalizeId(id)) ?? []));
+        if (found.length) report.fallbackFiles.set(relative, found);
       }
     }
   };
+}
+
+/** Where a call that can't be compiled is, for the build message. */
+function describeCall(root, file, code, node) {
+  const snippet = code.slice(node.start, node.end).replace(/\s+/g, " ").slice(0, 80);
+  let line = null;
+  try {
+    // Lines in the JSX-compiled code can drift, so look the call up in the original file.
+    const original = fs.readFileSync(file, "utf8");
+    const index = original.indexOf(code.slice(node.start, node.end));
+    if (index !== -1) line = original.slice(0, index).split("\n").length;
+  } catch { /* snippet alone is fine */ }
+  return { file: path.relative(root, file).split(path.sep).join("/"), line, snippet };
 }

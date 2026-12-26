@@ -6,6 +6,7 @@ import { minify } from "html-minifier-terser";
 import { generatePages } from "./generate.js";
 import { writeSitemap } from "./sitemap.js";
 import { createViteConfig } from "../integrations/vite.js";
+import { trimOutputCss } from "./trim.js";
 import { dictionaryScript } from "../integrations/translations.js";
 
 export function describeError(error) {
@@ -134,6 +135,7 @@ export async function runBuild(site, options = {}) {
   const inlineCss = options.inlineCss ?? config.build.inlineCss === true;
   const inlineJs = options.inlineJs ?? config.build.inlineJs === true;
   const minifyHtml = options.minifyHtml ?? config.build.minifyHtml !== false;
+  const trimCss = options.trimCss ?? config.trimCss === true;
   const log = options.log ?? console.log;
 
   log("Generating static pages...");
@@ -143,7 +145,7 @@ export async function runBuild(site, options = {}) {
   // Build into a staging folder and only replace dist/ once everything succeeded,
   // so a failed build never leaves you with a half-empty dist/.
   const out = path.join(dirs.engine, "out");
-  const report = { fallbackFiles: new Set() };
+  const report = { fallbackFiles: new Map() };
   fs.rmSync(out, { recursive: true, force: true });
 
   if (!generated.compile) {
@@ -184,18 +186,30 @@ export async function runBuild(site, options = {}) {
 
   // "compile" pages that still call t() with a dynamic key keep a runtime dictionary.
   if (generated.compile) {
-    const fallbackIds = new Set();
+    const fallbackNotes = new Map(); // page id -> [call descriptions]
     for (const page of generated.compile.pages) {
       if (!report.fallbackFiles.has(page.relative.split(path.sep).join("/"))) continue;
-      fallbackIds.add(page.pageId);
+      const calls = fallbackNotes.get(page.pageId) ?? [];
+      for (const call of report.fallbackFiles.get(page.relative.split(path.sep).join("/"))) {
+        const where = `${call.file}${call.line ? `:${call.line}` : ""}  ${call.snippet}`;
+        if (!calls.includes(where)) calls.push(where);
+      }
+      fallbackNotes.set(page.pageId, calls);
       const file = path.join(out, page.relative);
       const html = fs.readFileSync(file, "utf8");
       if (!html.includes("</head>")) throw new Error(`${page.relative} has no </head> to add the dictionary to.`);
       fs.writeFileSync(file, html.replace("</head>", () => `${dictionaryScript(page.locale, page.dictionary)}\n</head>`));
     }
-    for (const id of fallbackIds) {
-      log(`  note: page "${id}" calls t() with a dynamic key, so it keeps an inline dictionary instead of compiled text.`);
+    for (const [id, calls] of fallbackNotes) {
+      log(`  note: page "${id}" keeps an inline dictionary (t() can't be compiled here):`);
+      for (const call of calls) log(`        ${call}`);
     }
+  }
+
+  if (trimCss) {
+    const lines = await stage("Trimming unused CSS", async () => trimOutputCss(out, { safelist: config.trimSafelist }));
+    log(lines.length ? "Trimmed unused CSS:" : "Trimmed unused CSS: nothing to remove.");
+    for (const line of lines) log(`  ${line}`);
   }
 
   const htmlFiles = collectHtmlFiles(out);
@@ -233,6 +247,7 @@ export async function runBuild(site, options = {}) {
 
   for (const file of htmlFiles) log(`  ${path.relative(root, path.join(dirs.dist, path.relative(out, file)))}`);
   log(`Build completed: ${htmlFiles.length} HTML page(s) in ${path.relative(process.cwd(), dirs.dist) || "dist"}.`);
+  log(`trimCss: ${trimCss}; trimJs: ${config.trimJs}.`);
   log(`CSS inline: ${inlineCss}; JS inline: ${inlineJs}; HTML minification: ${minifyHtml}.`);
   return { htmlFiles: htmlFiles.length, dist: dirs.dist };
 }

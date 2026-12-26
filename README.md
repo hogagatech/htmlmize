@@ -48,7 +48,7 @@ import Navbar from "@/components/Navbar.jsx"; // alias, set by `alias` in site.c
 
 ## site.config.js
 
-`siteName`, `siteUrl`, `defaultLocale`, `locales`, `rtlLocales`, `stylesheets`, `alias` (default `{"@": "."}`), `sitemap {enabled, path}`, `seo {defaultImage, robots}`, `build {minifyHtml, inlineCss, inlineJs}`, `strictTranslations`, `translations` (see below), `styleEngine` (`"css"` or `"tailwind"`, needs `tailwindcss @tailwindcss/vite`), `vite` (merged into the Vite config).
+`siteName`, `siteUrl`, `defaultLocale`, `locales`, `rtlLocales`, `stylesheets`, `alias` (default `{"@": "."}`), `sitemap {enabled, path}`, `seo {defaultImage, robots}`, `build {minifyHtml, inlineCss, inlineJs}`, `strictTranslations`, `translations` (see below), `trimCss`, `trimJs`, `trimSafelist` (see "Trimming"), `styleEngine` (`"css"` or `"tailwind"`, needs `tailwindcss @tailwindcss/vite`), `vite` (merged into the Vite config).
 
 ## Pages
 
@@ -69,6 +69,14 @@ Props: `t(key, {name})` (`{{name}}` placeholders, flat keys), `href(slug)` (loca
 ## Components API (`import ... from "htmlmize"`)
 
 `Seo`, `Head`, `Script`, `Island`, `useSite`, hooks, `h`, `Fragment`, `raw`, `escapeHtml`,  `defineConfig`.
+
+## Trimming (`trimCss`, `trimJs`)
+
+Both are `false` by default. Vite already minifies and tree-shakes; these two go a step further.
+
+- **`trimCss: true`** removes CSS rules whose class or id appears nowhere in the built HTML or JavaScript (also unused `@keyframes`). It is conservative: tag selectors, `@font-face`, `@property`, native-nesting blocks and anything inside `:not()/:is()/:where()/:has()` are kept, and a class built like `"btn-" + kind` keeps every `btn-*` rule. Works on the final CSS, so Tailwind output is trimmed too. Also available as `htmlmize build --trim-css`.
+- **`trimJs: true`** replaces `Seo`, `Head`, `Script` and `Island` with no-ops in the browser bundles. They only produce server output, but interactive pages import them. (Removes about 2 KB from a page that uses `Seo`.)
+- **`trimSafelist: [...]`** classes/ids that must survive `trimCss` even though no file mentions them (for example classes added from data). Strings, `"prefix-*"`, or RegExp.
 
 ## Translations
 

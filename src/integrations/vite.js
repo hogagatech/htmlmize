@@ -51,6 +51,24 @@ const normalize = p => {
   return process.platform === "win32" ? value.toLowerCase() : value;
 };
 
+/**
+ * trimJs: Seo, Head, Script and Island only produce server output (the browser never reads
+ * it), yet an interactive page imports them. Replace them with no-ops in the browser bundle.
+ */
+function trimJsPlugin() {
+  const engineRoot = normalize(ENGINE_ROOT) + "/";
+  return {
+    name: "htmlmize:trim-js",
+    enforce: "pre",
+    load(id) {
+      const file = normalize(id.split("?")[0]);
+      const match = /\/src\/components\/(Seo|Head|Script|Island)\.js$/.exec(file);
+      if (!match || !file.startsWith(engineRoot)) return null;
+      return `export default function ${match[1]}() { return null; }`;
+    }
+  };
+}
+
 function jsxPlugin(site) {
   const projectRoot = normalize(site.root) + "/";
   const engineRoot = normalize(ENGINE_ROOT) + "/";
@@ -274,6 +292,7 @@ export async function createViteConfig(site, { command = "build", outDir = site.
     publicDir: site.dirs.public,
     plugins: [
       jsxPlugin(site),
+      ...(command === "build" && site.config.trimJs ? [trimJsPlugin()] : []),
       ...(compile ? [compileTranslationsPlugin(site, compile)] : []),
       devPlugin(site),
       ...(await tailwindPlugins(site))

@@ -22,6 +22,8 @@ Options:
   --host [addr]       Expose on the network
   --inline-css        (build) inline stylesheets into the HTML
   --inline-js         (build) inline scripts into the HTML
+  --trim-css          (build) remove unused CSS rules
+  --trim-css          (build) remove unused CSS rules
   --no-minify         (build) skip HTML minification
   -h, --help          Show this help
   -v, --version       Show the version
@@ -98,6 +100,7 @@ async function main() {
       await runBuild(site, {
         inlineCss: flags["inline-css"] ? true : undefined,
         inlineJs: flags["inline-js"] ? true : undefined,
+        trimCss: flags["trim-css"] ? true : undefined,
         minifyHtml: flags["no-minify"] ? false : undefined
       });
       return;
