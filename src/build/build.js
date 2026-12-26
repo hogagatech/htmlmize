@@ -244,6 +244,12 @@ export async function runBuild(site, options = {}) {
     writeSitemap(site, out, path.join(dirs.generated, "sitemap-manifest.json")));
   if (sitemap) log(`Generated ${path.relative(out, sitemap)}.`);
 
+  if (config.cleanUrls) {
+    // /about instead of /about.html: the files are written without an extension, so the
+    // web server has to send Content-Type: text/html for them (see the README).
+    for (const file of htmlFiles) fs.renameSync(file, file.slice(0, -".html".length));
+  }
+
   await stage("Publishing to dist/", async () => {
     fs.rmSync(dirs.dist, { recursive: true, force: true });
     try {
@@ -256,7 +262,10 @@ export async function runBuild(site, options = {}) {
     }
   });
 
-  for (const file of htmlFiles) log(`  ${path.relative(root, path.join(dirs.dist, path.relative(out, file)))}`);
+  for (const file of htmlFiles) {
+    const shown = config.cleanUrls ? file.slice(0, -".html".length) : file;
+    log(`  ${path.relative(root, path.join(dirs.dist, path.relative(out, shown)))}`);
+  }
   log(`Build completed: ${htmlFiles.length} HTML page(s) in ${path.relative(process.cwd(), dirs.dist) || "dist"}.`);
   log(`trimCss: ${trimCss}; trimJs: ${config.trimJs}.`);
   log(`CSS inline: ${inlineCss}; JS inline: ${inlineJs}; HTML minification: ${minifyHtml}.`);

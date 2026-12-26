@@ -20,6 +20,12 @@ export default defineConfig({
   // trimJs: true,
   // trimSafelist: ["is-open", "theme-*"],
 
+  // extensionless URLs (/about instead of /about.html); see the README for the server setup
+  // cleanUrls: true,
+
+  // Tailwind CSS is included. Uses css/tailwind.css:
+  // styleEngine: "tailwind",
+
   // Import aliases. "@" points at the project root by default:
   //   import Navbar from "@/components/Navbar.jsx";
   alias: { "@": "." },

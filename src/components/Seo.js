@@ -26,7 +26,8 @@ export default function Seo({
   const robotsValue = robots || (noindex ? "noindex,nofollow" : ctx.defaultRobots)
     || "index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1";
 
-  ctx.page = { ...ctx.page, robots: robotsValue, noindex, sitemap, lastmod, changefreq, priority };
+  const given = Object.fromEntries(Object.entries({ noindex, sitemap, lastmod, changefreq, priority }).filter(([, value]) => value !== undefined));
+  ctx.page = { ...ctx.page, robots: robotsValue, ...given };
 
   const tags = [
     `<title>${esc(title)}</title>`,

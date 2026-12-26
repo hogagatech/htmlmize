@@ -1,3 +1,4 @@
+import { pageUrl } from "./urls.js";
 // Browser-side hook engine. It re-renders a component into a container with
 // innerHTML whenever state changes (no DOM diffing), then re-attaches event
 // handlers and refs and restores keyboard focus.
@@ -219,8 +220,7 @@ export function createClientContext(pageConfig) {
     }
     return value;
   };
-  const prefix = locale === pageConfig.defaultLocale ? "" : `/${locale}`;
-  const href = slug => (slug ? `${prefix}/${slug}.html` : `${prefix}/`);
+  const href = slug => pageUrl(pageConfig, locale, slug);
   const multiLocale = pageConfig.locales.length > 1;
   return {
     locale,

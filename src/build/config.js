@@ -59,6 +59,7 @@ export function normalizeConfig(input = {}) {
     seo: { defaultImage: "", robots: DEFAULT_ROBOTS, ...(input.seo ?? {}) },
     build: { minifyHtml: true, inlineCss: false, inlineJs: false, ...(input.build ?? {}) },
     strictTranslations: input.strictTranslations === true,
+    cleanUrls: assertBoolean(input.cleanUrls ?? false, "cleanUrls"),
     trimCss: assertBoolean(input.trimCss ?? false, "trimCss"),
     trimJs: assertBoolean(input.trimJs ?? false, "trimJs"),
     trimSafelist: input.trimSafelist ?? [],

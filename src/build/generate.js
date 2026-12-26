@@ -2,9 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { createContext, withContext, renderNode, handlersScript, escapeHtml } from "../runtime/runtime.js";
 import { createServerHookAdapter, withHookAdapter } from "../runtime/hooks.js";
-import Seo from "../components/Seo.js";
 import { clearCache, compileModule } from "./load.js";
 import { RUNTIME_DIR } from "./config.js";
+import { pageUrl } from "../runtime/urls.js";
 import { assertTranslationMode, createTranslator, dictionaryScript, externalDictionary, loadTranslations } from "../integrations/translations.js";
 
 const SOURCE_EXTENSIONS = [".jsx", ".js"];
@@ -12,10 +12,7 @@ const posix = p => p.split(path.sep).join("/");
 
 const pageId = slug => (slug ? slug.replaceAll("/", "__") : "index");
 
-function urlFor(config, locale, slug) {
-  const prefix = locale === config.defaultLocale ? "" : `/${locale}`;
-  return slug ? `${prefix}/${slug}.html` : `${prefix}/`;
-}
+const urlFor = (config, locale, slug) => pageUrl(config, locale, slug);
 
 function importPath(fromDir, target) {
   const relative = posix(path.relative(fromDir, target));
@@ -76,6 +73,7 @@ function pageConfigFor(site, page) {
     defaultLocale: config.defaultLocale,
     locales: config.locales,
     translations: page.clientMode,
+    cleanUrls: config.cleanUrls,
     siteName: config.siteName,
     siteUrl: config.siteUrl,
     defaultImage: config.seo.defaultImage || "",
@@ -216,6 +214,11 @@ export async function generatePages(site, { command = "build" } = {}) {
         islands: islandComponents, usedIslands: new Map(), pageExports: page.ns
       });
 
+      // Pages that don't use <Seo> can still control their sitemap entry:
+      //   export const sitemap = false;   or   { lastmod, changefreq, priority }
+      if (page.ns.sitemap === false) ctx.page = { ...ctx.page, sitemap: false };
+      else if (page.ns.sitemap && typeof page.ns.sitemap === "object") ctx.page = { ...ctx.page, ...page.ns.sitemap };
+
       let body;
       try {
         body = await withContext(ctx, async () => {
@@ -224,10 +227,6 @@ export async function generatePages(site, { command = "build" } = {}) {
           const html = page.interactive
             ? await withHookAdapter(createServerHookAdapter(), renderPage)
             : await renderPage();
-          if (!ctx.seoHtml) {
-            console.warn(`${path.relative(root, page.file)} has no <Seo />; using the site name as its title.`);
-            Seo({ title: config.siteName });
-          }
           return html;
         });
       } catch (error) {
@@ -266,9 +265,12 @@ export async function generatePages(site, { command = "build" } = {}) {
         }
       }
 
+      // <Seo> is optional: a page can use its own SEO component, or <Head>, or nothing.
+      // The two basic meta tags are added unless the page supplies its own.
+      const ownHead = ctx.head.join("\n");
       const head = [
-        '<meta charset="UTF-8">',
-        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        /charset\s*=/i.test(ownHead) ? "" : '<meta charset="UTF-8">',
+        /name\s*=\s*["']?viewport/i.test(ownHead) ? "" : '<meta name="viewport" content="width=device-width, initial-scale=1">',
         ctx.seoHtml,
         ...ctx.head,
         favicon ? `<link rel="icon" href="${escapeHtml(favicon)}" sizes="any">` : "",
@@ -291,6 +293,20 @@ export async function generatePages(site, { command = "build" } = {}) {
       const relative = locale === config.defaultLocale ? `${page.slug || "index"}.html` : path.join(locale, `${page.slug || "index"}.html`);
       outputs.push({ relative, html, locale });
       if (needsClientT && page.clientMode === "compile") compilePages.push({ locale, pageId: page.id, relative, dictionary });
+    }
+  }
+
+  if (config.cleanUrls) {
+    // /blog and /blog/post can't both be files-without-extension: "blog" would be a file and a folder.
+    const names = new Set(outputs.map(item => item.relative.replace(/\.html$/, "").split(path.sep).join("/")));
+    for (const name of names) {
+      const parts = name.split("/");
+      for (let i = 1; i < parts.length; i++) {
+        const folder = parts.slice(0, i).join("/");
+        if (names.has(folder)) {
+          throw new Error(`cleanUrls: "${folder}" would be both a page and a folder (because of "${name}"). Move the page to pages/${folder}/index.jsx.`);
+        }
+      }
     }
   }
 

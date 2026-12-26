@@ -96,13 +96,11 @@ function jsxPlugin(site) {
 
 async function tailwindPlugins(site) {
   if (site.config.styleEngine !== "tailwind") return [];
-  const require = createRequire(path.join(site.root, "package.json"));
   let resolved;
-  try {
-    resolved = require.resolve("@tailwindcss/vite");
-  } catch {
-    throw new Error('styleEngine is "tailwind" but @tailwindcss/vite is not installed. Run: npm install -D tailwindcss @tailwindcss/vite');
+  for (const base of [import.meta.url, pathToFileURL(path.join(site.root, "package.json")).href]) {
+    try { resolved = createRequire(base).resolve("@tailwindcss/vite"); break; } catch { /* try the next location */ }
   }
+  if (!resolved) throw new Error('styleEngine is "tailwind" but @tailwindcss/vite could not be found. Reinstall htmlmize (it depends on it).');
   const mod = await import(pathToFileURL(resolved).href);
   const plugin = mod.default ?? mod;
   return [plugin()];
@@ -163,6 +161,30 @@ function sendFullReload(server, site, changedFiles) {
   } else {
     server.ws.send({ type: "full-reload", path: "*" });
   }
+}
+
+/** cleanUrls: dist/about has no extension, so `htmlmize preview` has to say it is HTML. */
+function previewPlugin(site) {
+  return {
+    name: "htmlmize:preview",
+    configurePreviewServer(server) {
+      if (!site.config.cleanUrls) return;
+      server.middlewares.use((req, res, next) => {
+        if (req.method !== "GET" && req.method !== "HEAD") return next();
+        const pathname = decodeURIComponent((req.url || "/").split("?")[0]);
+        if (path.extname(pathname)) return next();
+        const base = path.resolve(site.dirs.dist, `.${pathname}`);
+        for (const file of [base, path.join(base, "index")]) {
+          if (file.startsWith(site.dirs.dist) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+            res.setHeader("Content-Type", "text/html; charset=utf-8");
+            res.end(req.method === "HEAD" ? undefined : fs.readFileSync(file));
+            return;
+          }
+        }
+        next();
+      });
+    }
+  };
 }
 
 function devPlugin(site) {
@@ -295,6 +317,7 @@ export async function createViteConfig(site, { command = "build", outDir = site.
       ...(command === "build" && site.config.trimJs ? [trimJsPlugin()] : []),
       ...(compile ? [compileTranslationsPlugin(site, compile)] : []),
       devPlugin(site),
+      previewPlugin(site),
       ...(await tailwindPlugins(site))
     ],
     resolve: { alias: aliasEntries(site) },
