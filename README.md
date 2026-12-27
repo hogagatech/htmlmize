@@ -228,7 +228,7 @@ Import hooks from `htmlmize`:
 import { useState, useEffect, useRef, useMemo, useCallback } from "htmlmize";
 ```
 
-These five hooks are supported. Others (`useReducer`, `useContext`, `useLayoutEffect`, `useId`, ...) are not.
+These five hooks are supported. Every component keeps its own hook state, so a child that appears or disappears never affects another component. When a list of the same component can change, give each item a `key` (`<Row key={id} />`) so state stays with the right item. Others (`useReducer`, `useContext`, `useLayoutEffect`, `useId`, ...) are not.
 
 ### Static pages
 

@@ -17,8 +17,14 @@ function depsEqual(previous, next) {
 function createHookEngine(container, component, props, siteContext, options) {
   const handlerAttr = options.handlerAttr || "data-h";
   const refAttr = options.refAttr || "data-r";
-  const hooks = [];
-  let hookIndex = 0;
+  // Hook state belongs to a component instance, not to the page: a child that appears,
+  // disappears or re-renders never shifts another component's hooks. An instance is the
+  // component function plus its `key` prop, or its position among calls to that function.
+  const rootScope = { hooks: [], index: 0 };
+  const scopes = new Map();     // component function -> Map(instance id -> scope)
+  let current = rootScope;
+  let callCounts = new Map();   // per render: how many times each component was called
+  let visited = new Set();      // per render: scopes that rendered
   let queued = false;
   let destroyed = false;
   let rendering = false;
@@ -26,7 +32,8 @@ function createHookEngine(container, component, props, siteContext, options) {
 
   const engine = {
     useState(initialValue) {
-      const index = hookIndex++;
+      const index = current.index++;
+      const hooks = current.hooks;
       let hook = hooks[index];
       if (!hook) {
         hook = hooks[index] = {
@@ -49,7 +56,8 @@ function createHookEngine(container, component, props, siteContext, options) {
     },
 
     useEffect(effect, deps) {
-      const index = hookIndex++;
+      const index = current.index++;
+      const hooks = current.hooks;
       const nextDeps = deps === undefined ? null : [...deps];
       if (!hooks[index]) {
         hooks[index] = { type: "effect", effect, cleanup: undefined, previousDeps: undefined, nextDeps };
@@ -60,13 +68,15 @@ function createHookEngine(container, component, props, siteContext, options) {
     },
 
     useRef(initialValue) {
-      const index = hookIndex++;
+      const index = current.index++;
+      const hooks = current.hooks;
       if (!hooks[index]) hooks[index] = { type: "ref", ref: { current: initialValue } };
       return hooks[index].ref;
     },
 
     useMemo(factory, deps) {
-      const index = hookIndex++;
+      const index = current.index++;
+      const hooks = current.hooks;
       const nextDeps = deps === undefined ? null : [...deps];
       if (!hooks[index]) {
         hooks[index] = { type: "memo", value: factory(), deps: nextDeps };
@@ -79,8 +89,52 @@ function createHookEngine(container, component, props, siteContext, options) {
 
     useCallback(callback, deps) {
       return engine.useMemo(() => callback, deps);
+    },
+
+    /** Called by h() around every function component, so it runs with its own hook state. */
+    enterComponent(type, key, call) {
+      const position = callCounts.get(type) ?? 0;
+      callCounts.set(type, position + 1);
+      const id = key === undefined || key === null ? `#${position}` : `key:${key}`;
+      let instances = scopes.get(type);
+      if (!instances) scopes.set(type, instances = new Map());
+      let scope = instances.get(id);
+      if (!scope) instances.set(id, scope = { hooks: [], index: 0 });
+      visited.add(scope);
+      scope.index = 0;
+      const previous = current;
+      current = scope;
+      try { return call(); } finally { current = previous; }
     }
   };
+
+  function allScopes() {
+    const list = [];
+    for (const instances of scopes.values()) list.push(...instances.values());
+    list.push(rootScope); // children's effects run before the page's own
+    return list;
+  }
+
+  function disposeScope(scope) {
+    for (const hook of scope.hooks) {
+      if (hook?.type === "effect" && typeof hook.cleanup === "function") {
+        try { hook.cleanup(); } catch (error) { console.error(error); }
+      }
+      if (hook?.type === "ref" && hook.ref) hook.ref.current = null;
+    }
+  }
+
+  /** After a render: components that no longer render are unmounted (effects cleaned up, state dropped). */
+  function dropUnmounted() {
+    for (const [type, instances] of scopes) {
+      for (const [id, scope] of instances) {
+        if (visited.has(scope)) continue;
+        disposeScope(scope);
+        instances.delete(id);
+      }
+      if (!instances.size) scopes.delete(type);
+    }
+  }
 
   function scheduleRender() {
     if (queued || destroyed) return;
@@ -131,17 +185,19 @@ function createHookEngine(container, component, props, siteContext, options) {
   }
 
   function runEffects() {
-    for (const hook of hooks) {
-      if (!hook || hook.type !== "effect") continue;
-      if (depsEqual(hook.previousDeps, hook.nextDeps)) continue;
-      try {
-        if (typeof hook.cleanup === "function") hook.cleanup();
-        const result = hook.effect();
-        hook.cleanup = typeof result === "function" ? result : undefined;
-      } catch (error) {
-        console.error(error); // one failing effect must not block the others
+    for (const scope of allScopes()) {
+      for (const hook of scope.hooks) {
+        if (!hook || hook.type !== "effect") continue;
+        if (depsEqual(hook.previousDeps, hook.nextDeps)) continue;
+        try {
+          if (typeof hook.cleanup === "function") hook.cleanup();
+          const result = hook.effect();
+          hook.cleanup = typeof result === "function" ? result : undefined;
+        } catch (error) {
+          console.error(error); // one failing effect must not block the others
+        }
+        hook.previousDeps = hook.nextDeps;
       }
-      hook.previousDeps = hook.nextDeps;
     }
   }
 
@@ -149,7 +205,10 @@ function createHookEngine(container, component, props, siteContext, options) {
     queued = false;
     if (destroyed) return;
 
-    hookIndex = 0;
+    rootScope.index = 0;
+    current = rootScope;
+    callCounts = new Map();
+    visited = new Set();
     const ctx = {
       ...siteContext,
       head: [], scripts: [], page: {}, seoHtml: "", handlers: [], refs: [],
@@ -166,6 +225,7 @@ function createHookEngine(container, component, props, siteContext, options) {
       rendering = false;
     }
 
+    dropUnmounted();
     const focus = captureFocus();
     container.innerHTML = markup;
     restoreFocus(focus); // before effects, so an effect that calls .focus() still wins
@@ -178,10 +238,7 @@ function createHookEngine(container, component, props, siteContext, options) {
 
   return function unmount() {
     destroyed = true;
-    for (const hook of hooks) {
-      if (hook?.type === "effect" && typeof hook.cleanup === "function") hook.cleanup();
-      if (hook?.type === "ref" && hook.ref) hook.ref.current = null;
-    }
+    for (const scope of allScopes()) disposeScope(scope);
     for (const { ref } of previousRefs) {
       if (ref && typeof ref === "object") ref.current = null;
     }

@@ -1,6 +1,6 @@
 {
   "name": "htmlmize",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A small static-site engine: JSX pages rendered to plain HTML, optional interactive pages and islands, i18n, SEO and sitemap. Built on Vite.",
   "keywords": [
     "static-site",

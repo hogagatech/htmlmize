@@ -149,7 +149,10 @@ export function h(type, props, ...children) {
   if (type === Fragment) return raw(renderNode(kids));
 
   if (typeof type === "function") {
-    const result = type({ ...props, children: kids });
+    // In an interactive render each component instance gets its own hook state.
+    const adapter = globalThis[Symbol.for("htmlmize.hook-adapter")];
+    const call = () => type({ ...props, children: kids });
+    const result = adapter?.enterComponent ? adapter.enterComponent(type, props?.key, call) : call();
     return isRaw(result) ? result : raw(renderNode(result));
   }
 
