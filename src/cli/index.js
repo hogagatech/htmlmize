@@ -14,7 +14,7 @@ Commands:
   build               Production build into dist/
   preview             Serve dist/ locally
   clean               Remove .htmlmize/ and dist/
-  create <dir>        Create a new site from the starter template
+  create <dir>        Create a new site from the starter template (add --ts for TypeScript)
 
 Options:
   --root <dir>        Project directory (default: current directory)
@@ -82,7 +82,7 @@ async function main() {
   if (flags.version) return console.log(ENGINE_PACKAGE.version);
   if (flags.help || !command || command === "help") return console.log(HELP);
 
-  if (command === "create") return create(rest[0], flags.template);
+  if (command === "create") return create(rest[0], flags.template ?? (flags.ts ? "starter-ts" : "starter"));
 
   const root = path.resolve(flags.root ?? process.cwd());
   const port = flags.port === undefined ? undefined : Number(flags.port);

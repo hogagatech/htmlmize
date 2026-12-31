@@ -111,7 +111,7 @@ export function compileTranslationsPlugin(site, { locale, dictionary, report }) 
   const isProjectFile = id => {
     const normalized = normalizeId(id);
     return normalized.startsWith(projectRoot) && !normalized.includes("/node_modules/") &&
-      !normalized.includes("/.htmlmize/") && /\.(jsx|js|mjs|json)$/.test(normalized);
+      !normalized.includes("/.htmlmize/") && /\.(tsx|ts|jsx|js|mjs|json)$/.test(normalized);
   };
 
   /** Strings and import specifiers of one source file (read from disk, JSX allowed). */
@@ -124,7 +124,7 @@ export function compileTranslationsPlugin(site, { locale, dictionary, report }) 
       if (file.endsWith(".json")) {
         jsonStrings(JSON.parse(source), result.literals);
       } else {
-        const parsed = parseSync(file, source, { lang: "jsx", sourceType: "module" });
+        const parsed = parseSync(file, source, { lang: file.endsWith(".tsx") ? "tsx" : file.endsWith(".ts") ? "ts" : "jsx", sourceType: "module" });
         if (!parsed.errors.length) {
           result.literals = collectLiterals(parsed.program);
           for (const node of parsed.program.body) {
@@ -190,7 +190,7 @@ export function compileTranslationsPlugin(site, { locale, dictionary, report }) 
     },
     async transform(code, id) {
       const file = id.split("?")[0];
-      if (!/\.(jsx|js|mjs)$/.test(file) || !/\bt\s*\(/.test(code)) return null;
+      if (!/\.(tsx|ts|jsx|js|mjs)$/.test(file) || !/\bt\s*\(/.test(code)) return null;
       const normalized = normalizeId(file);
       if (!normalized.startsWith(projectRoot) || normalized.includes("/node_modules/")) return null;
       if (normalized.includes("/.htmlmize/")) return null;

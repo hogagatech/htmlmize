@@ -7,7 +7,7 @@ import { RUNTIME_DIR } from "./config.js";
 import { pageUrl } from "../runtime/urls.js";
 import { assertTranslationMode, createTranslator, dictionaryScript, externalDictionary, loadTranslations } from "../integrations/translations.js";
 
-const SOURCE_EXTENSIONS = [".jsx", ".js"];
+const SOURCE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"];
 const posix = p => p.split(path.sep).join("/");
 
 const pageId = slug => (slug ? slug.replaceAll("/", "__") : "index");
@@ -19,7 +19,7 @@ function importPath(fromDir, target) {
   return relative.startsWith(".") ? relative : `./${relative}`;
 }
 
-/** pages/**.jsx|js -> [{ slug, file }]. "index" at the top level is the site root. */
+/** pages/**.{jsx,js,tsx,ts} -> [{ slug, file }]. "index" at the top level is the site root. */
 function discoverPages(site) {
   const root = site.dirs.pages;
   if (!fs.existsSync(root)) throw new Error(`Missing required pages/ directory: ${root}`);
@@ -44,7 +44,7 @@ function discoverPages(site) {
     }
     seen.set(page.slug, page.file);
   }
-  if (!found.length) throw new Error("No pages found. Add pages/index.jsx (or any pages/*.jsx file).");
+  if (!found.length) throw new Error("No pages found. Add pages/index.jsx or pages/index.tsx (or any file in pages/).");
   return found;
 }
 

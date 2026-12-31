@@ -77,12 +77,12 @@ function jsxPlugin(site) {
     enforce: "pre",
     async transform(code, id) {
       const file = id.split("?")[0];
-      if (!/\.(jsx|js)$/.test(file)) return null;
+      if (!/\.(jsx|js|tsx|ts)$/.test(file)) return null;
       const normalized = normalize(file);
       if (!normalized.startsWith(projectRoot) || normalized.includes("/node_modules/")) return null;
       if (normalized.startsWith(engineRoot)) return null;
       const result = await transformWithEsbuild(code, file, {
-        loader: "jsx",
+        loader: /\.tsx$/.test(file) ? "tsx" : /\.ts$/.test(file) ? "ts" : "jsx",
         jsx: "transform",
         jsxFactory: JSX_FACTORY,
         jsxFragment: JSX_FRAGMENT,
@@ -108,7 +108,7 @@ async function tailwindPlugins(site) {
 
 const IGNORED_TOP_LEVEL = new Set([".htmlmize", "dist", "node_modules", ".git"]);
 const ASSET_OR_CSS_EXT = /\.(css|scss|sass|less|styl|pcss|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav)$/i;
-const PAGE_AFFECTING_EXT = /\.(jsx?|mjs|json)$/i;
+const PAGE_AFFECTING_EXT = /\.(jsx?|tsx?|mjs|mts|json)$/i;
 
 function getProjectRelative(site, file) {
   const relative = path.relative(site.root, file);

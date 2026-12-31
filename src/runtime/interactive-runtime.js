@@ -9,6 +9,16 @@ import { pageUrl } from "./urls.js";
 import { renderNode, withContextSync } from "./runtime.js";
 import { withHookAdapter } from "./hooks.js";
 
+/** ref={object} sets .current; ref={function} is called with the element (or null). */
+function assignRef(ref, element) {
+  try {
+    if (typeof ref === "function") ref(element);
+    else if (ref && typeof ref === "object") ref.current = element;
+  } catch (error) {
+    console.error(error);
+  }
+}
+
 function depsEqual(previous, next) {
   if (!previous || !next || previous.length !== next.length) return false;
   return next.every((value, index) => Object.is(value, previous[index]));
@@ -24,6 +34,7 @@ function createHookEngine(container, component, props, siteContext, options) {
   const scopes = new Map();     // component function -> Map(instance id -> scope)
   let current = rootScope;
   let callCounts = new Map();   // per render: how many times each component was called
+  let finishCounter = 0;        // per render: order in which components finished (children first)
   let visited = new Set();      // per render: scopes that rendered
   let queued = false;
   let destroyed = false;
@@ -104,13 +115,14 @@ function createHookEngine(container, component, props, siteContext, options) {
       scope.index = 0;
       const previous = current;
       current = scope;
-      try { return call(); } finally { current = previous; }
+      try { return call(); } finally { current = previous; scope.order = ++finishCounter; }
     }
   };
 
   function allScopes() {
     const list = [];
     for (const instances of scopes.values()) list.push(...instances.values());
+    list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); // finished first = deepest first
     list.push(rootScope); // children's effects run before the page's own
     return list;
   }
@@ -174,30 +186,38 @@ function createHookEngine(container, component, props, siteContext, options) {
   }
 
   function bindRefs(ctx) {
-    for (const { ref } of previousRefs) {
-      if (ref && typeof ref === "object") ref.current = null;
-    }
+    for (const { ref } of previousRefs) assignRef(ref, null);
     previousRefs = ctx.refs;
     for (const { id, ref } of ctx.refs) {
-      const element = container.querySelector(`[${refAttr}="${CSS.escape(id)}"]`);
-      if (ref && typeof ref === "object") ref.current = element || null;
+      assignRef(ref, container.querySelector(`[${refAttr}="${CSS.escape(id)}"]`) || null);
     }
   }
 
+  // Like React: every effect whose dependencies changed first runs its cleanup, then
+  // the new effects run (children before parents, in hook order).
   function runEffects() {
+    const pending = [];
     for (const scope of allScopes()) {
       for (const hook of scope.hooks) {
-        if (!hook || hook.type !== "effect") continue;
-        if (depsEqual(hook.previousDeps, hook.nextDeps)) continue;
-        try {
-          if (typeof hook.cleanup === "function") hook.cleanup();
-          const result = hook.effect();
-          hook.cleanup = typeof result === "function" ? result : undefined;
-        } catch (error) {
-          console.error(error); // one failing effect must not block the others
-        }
-        hook.previousDeps = hook.nextDeps;
+        if (!hook || hook.type !== "effect" || depsEqual(hook.previousDeps, hook.nextDeps)) continue;
+        pending.push(hook);
       }
+    }
+    for (const hook of pending) {
+      const cleanup = hook.cleanup;
+      hook.cleanup = undefined;
+      if (typeof cleanup === "function") {
+        try { cleanup(); } catch (error) { console.error(error); }
+      }
+    }
+    for (const hook of pending) {
+      try {
+        const result = hook.effect();
+        hook.cleanup = typeof result === "function" ? result : undefined;
+      } catch (error) {
+        console.error(error); // one failing effect must not block the others
+      }
+      hook.previousDeps = hook.nextDeps;
     }
   }
 
@@ -208,6 +228,7 @@ function createHookEngine(container, component, props, siteContext, options) {
     rootScope.index = 0;
     current = rootScope;
     callCounts = new Map();
+    finishCounter = 0;
     visited = new Set();
     const ctx = {
       ...siteContext,
@@ -239,9 +260,7 @@ function createHookEngine(container, component, props, siteContext, options) {
   return function unmount() {
     destroyed = true;
     for (const scope of allScopes()) disposeScope(scope);
-    for (const { ref } of previousRefs) {
-      if (ref && typeof ref === "object") ref.current = null;
-    }
+    for (const { ref } of previousRefs) assignRef(ref, null);
   };
 }
 

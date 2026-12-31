@@ -72,7 +72,7 @@ export function attributesToString(props) {
     if (key === "children" || key === "key" || key === "dangerouslySetInnerHTML") continue;
     if (value == null || value === false) continue;
     if (key === "ref") {
-      if (typeof value === "object") out += ` ${refAttr}="${registerRef(value)}"`;
+      if (value && (typeof value === "object" || typeof value === "function")) out += ` ${refAttr}="${registerRef(value)}"`;
       continue;
     }
     if (typeof value === "function") {

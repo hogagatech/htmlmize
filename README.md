@@ -27,6 +27,8 @@ When a page needs interactivity, you switch it on for that page (or for a single
     - [Static pages](#static-pages)
     - [Interactive pages](#interactive-pages)
   - [Islands architecture](#islands-architecture)
+  - [TypeScript and npm packages](#typescript-and-npm-packages)
+    - [Using npm packages (lodash, date-fns, ...)](#using-npm-packages-lodash-date-fns-)
   - [Translations and multilingual websites](#translations-and-multilingual-websites)
     - [Translation files](#translation-files)
     - [How the browser gets translations](#how-the-browser-gets-translations)
@@ -296,6 +298,36 @@ Rules: island `props` must be JSON-serializable. Islands receive only their `pro
 
 ---
 
+## TypeScript and npm packages
+
+JavaScript is the default. TypeScript is optional and works anywhere JSX/JS works: `pages/`, `components/`, `islands/`, helper modules and even `site.config.ts`. Mix `.js`, `.jsx`, `.ts` and `.tsx` freely.
+
+```bash
+npx htmlmize create my-website --ts     # TypeScript starter (tsconfig.json, typed pages, `npm run typecheck`)
+```
+
+To add TypeScript to an existing project, rename files to `.tsx` or `.ts` and add a `tsconfig.json` (copy the one from the `--ts` starter). htmlmize **strips types but does not type-check** (esbuild does the build, which keeps it fast), so run `npm run typecheck` (`tsc --noEmit`) in CI or your editor.
+
+```tsx
+import { Seo, useState, type PageProps } from "htmlmize";
+
+export default function Contact({ t, href }: PageProps) {
+  const [message, setMessage] = useState<string>("");
+  ...
+}
+```
+
+Types for `PageProps`, `Translate`, `Href`, the hooks, `Seo`, `Island` and `defineConfig` ship with the package. In TypeScript files write the extension of the target file (`"../components/Navbar.tsx"`) or leave it out (`"../components/Navbar"`). The `@/` alias type-checks through `paths` in `tsconfig.json`. A root-relative import such as `"/components/Navbar.tsx"` builds fine but `tsc` cannot resolve it, so prefer `@/` in TypeScript projects. `tsconfig.json` `paths` are also honoured by the build.
+
+### Using npm packages (lodash, date-fns, ...)
+
+Any npm package that works in the environment where the code runs can be used:
+
+- In **static pages and components** the code runs at build time in Node, so any package works. Nothing is shipped to the browser.
+- In **interactive pages and islands** the code also runs in the browser. Vite bundles the package into that page's JavaScript and tree-shakes it, so prefer ESM builds (`lodash-es`, or `import sortBy from "lodash/sortBy.js"`) over `import _ from "lodash"` to keep the bundle small. Packages that need Node APIs (`fs`, `path`) will not work there.
+
+Install them in your own project (`npm i lodash-es`); no htmlmize configuration is needed.
+
 ## Translations and multilingual websites
 
 Declare the namespaces a page needs. The default is `["common"]`.
@@ -554,7 +586,7 @@ If you set `stylesheets` yourself, list `/css/tailwind.css` there, otherwise it 
 
 | Command | Description |
 |---|---|
-| `htmlmize create <dir>` | create a project from the starter template |
+| `htmlmize create <dir>` | create a project from the starter template (`--ts` for TypeScript) |
 | `htmlmize dev` | dev server with live reload |
 | `htmlmize build` | production build into `dist/` |
 | `htmlmize preview` | serve `dist/` locally |

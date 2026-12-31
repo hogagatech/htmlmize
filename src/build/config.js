@@ -8,7 +8,7 @@ export const ENGINE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.u
 export const RUNTIME_DIR = path.join(ENGINE_ROOT, "src", "runtime");
 export const ENGINE_PACKAGE = JSON.parse(fs.readFileSync(path.join(ENGINE_ROOT, "package.json"), "utf8"));
 
-const CONFIG_NAMES = ["site.config.js", "site.config.mjs"];
+const CONFIG_NAMES = ["site.config.js", "site.config.mjs", "site.config.ts"];
 const LOCALE_CODE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*$/;
 
 export const DEFAULT_ROBOTS = "index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1";

@@ -10,7 +10,7 @@ const JSX_SHIM = path.join(RUNTIME_DIR, "jsx-shim.js");
 // Aliased factory names: a page that declares its own `h` cannot shadow them.
 export const JSX_FACTORY = "__siteH";
 export const JSX_FRAGMENT = "__siteFragment";
-export const RESOLVE_EXTENSIONS = [".jsx", ".js", ".mjs", ".json"];
+export const RESOLVE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".json"];
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const SKIP = { siteEngineSkip: true };
@@ -77,7 +77,7 @@ export async function compileModule(file, { root, cacheDir, alias = {}, namespac
     target: "node20",
     packages: "external",
     logLevel: "silent",
-    loader: { ".js": "jsx", ".css": "empty" },
+    loader: { ".js": "jsx", ".ts": "ts", ".tsx": "tsx", ".css": "empty" },
     resolveExtensions: RESOLVE_EXTENSIONS,
     jsx: "transform",
     jsxFactory: JSX_FACTORY,
